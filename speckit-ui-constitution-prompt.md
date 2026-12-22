@@ -1,4 +1,4 @@
-I am building a Next.js (App Router) frontend that talks to a separate backend.
+I am building a Next.js (App Router) frontend that talks to a separate backend. The product is a trading platform: users place orders, watch live market data, and manage funds, and some screens stay open for hours. Correct handling of money values, safe mutations, and the behaviour of long-running live screens are therefore permanent concerns, not feature details.
 
 Help me create a project constitution that defines the permanent engineering standards for this project. These rules must apply to every feature that will ever be developed.
 
@@ -98,10 +98,16 @@ The code is organised by feature, every module talks to others only through an e
   - handles `401` by triggering session refresh or re-authentication.
 - Because tokens live only on the server, browser requests go to same-origin Next.js route handlers (a backend-for-frontend). These handlers check the session, attach the access token, and forward the request to the backend. The browser never calls the backend with a token directly.
 - Every route handler checks authentication and authorisation itself; the check in `proxy` is not enough on its own.
-- Define TanStack Query keys and query functions per feature, in the feature's API folder, through a single key factory per feature. Components never build query keys inline.
+- Define TanStack Query keys and query functions per feature, in the feature's API folder, through a single key factory per feature. Components never build query keys inline. Every key for locale-dependent data includes the active locale.
 - Run independent server requests in parallel with `Promise.all`.
 - Use `Suspense` and `loading.tsx` so the page streams content while slower parts load.
-- Retries, timeouts and error display follow one shared policy; error, empty and loading states always use design-system components.
+- Timeouts and error display follow one shared policy; error, empty and loading states always use design-system components.
+- Retries follow one shared policy that treats reads and writes differently, because an automatic retry of a `POST` can place an order twice:
+  - Only idempotent requests (`GET`) are retried automatically.
+  - Mutations (`POST`, `PUT`, `PATCH`, `DELETE`) are never retried automatically unless they carry an idempotency key that the backend uses to deduplicate them (for orders, a client-generated `clientOrderId`). The key is created once per user intent and reused for every retry of that intent.
+  - TanStack Query mutations default to `retry: 0`, and the HTTP interceptors never replay a mutation that has no idempotency key, including after a `401` session refresh.
+- Every submit button prevents double submits and shows a clear pending state while the request is in flight. This behaviour is built into the shared form utility and the design-system button, not re-implemented per feature.
+- There is no optimistic final state for orders or any other action that moves money. The UI may show a pending state, but it shows the final outcome (for example placed, filled, rejected, completed) only after the server's response or a server event confirms it.
 - Real-time data and file uploads will be decided later. When introduced, they must follow these same rules.
 
 ## Caching
@@ -110,7 +116,7 @@ The code is organised by feature, every module talks to others only through an e
 - Personal data fetched on the server uses `no-store` (or the equivalent uncached path) and is rendered dynamically.
 - Only general, non-confidential data (for example theme, language, and public reference data) may be cached on the server. Every cached item has an explicit revalidation time or tag.
 - The TanStack Query cache is in memory only. It is never persisted to `localStorage`, `sessionStorage` or IndexedDB.
-- Clear the entire TanStack Query cache on logout and on session expiry.
+- Clear the entire TanStack Query cache on logout and on session expiry, in every open tab of the app, not only the current one (see the multi-tab rule in Authentication and Authorisation).
 - Every team member must understand Next.js caching and revalidation; caching behaviour of a new route is stated in its spec.
 
 ## Forms and Validation
@@ -121,6 +127,17 @@ The code is organised by feature, every module talks to others only through an e
 - Connect Zod to React Hook Form with `@hookform/resolvers`.
 - Validation messages are translation keys, never hard-coded text.
 - Client-side validation is for user experience only; the backend remains responsible for enforcing it.
+- Money fields follow the rules in Money and Numeric Values: they are validated as strings, never as numbers.
+
+## Money and Numeric Values
+
+- Prices, amounts, quantities, balances, fees and rates come from the backend as strings and stay strings in the frontend. They are never turned into JavaScript numbers: no `Number(...)`, `parseFloat`, `parseInt`, unary `+value`, arithmetic, or `z.coerce.number()` on them. This is the most common way precision bugs come back.
+- Calculations on money (totals, fees, conversions, rounding) happen on the backend. If a screen genuinely needs a numeric value (for example to plot a chart), the backend supplies it as a separate field for that purpose, or a decimal library is approved through an ADR.
+- In Zod schemas, money fields are `z.string()` (with a format check where useful), never `z.number()` and never `z.coerce`. Amount inputs keep the user's text as a string and send it to the backend as a string.
+- Money values use branded string types, for example `type DisplayAmount = string & { readonly __brand: "DisplayAmount" }`, created only by the Zod schema at the API boundary, so the compiler rejects using them as numbers or mixing them with plain strings.
+- A lint rule fails the build when `Number(...)`, `parseFloat`, `parseInt`, unary `+` or `z.coerce.number()` is applied to a money value or used in money-related schemas. Any exception needs a documented review.
+- Formatting depends on the locale, so the backend formats display amounts using the `Accept-Language` header that the interceptor sends on every request, and the frontend renders them as received. The backend uses the same numbering-system decision as the frontend formatters (see Internationalisation and Right-to-Left).
+- Because cached values are already formatted for one locale, the active locale is part of the TanStack Query key for all locale-dependent data, and switching locale refetches it instead of showing values in the old format.
 
 ## State Management
 
@@ -139,6 +156,9 @@ The code is organised by feature, every module talks to others only through an e
 - Authorisation is permission-based. A single permission gate component and hook decide what pages, actions and buttons a user sees. Permissions are never checked with ad-hoc role comparisons inside features.
 - Hiding a button is a user-experience choice, not a security control; the backend enforces every permission.
 - Session expiry is defined by the backend. The frontend refreshes the session when it can; when it cannot, it clears all client state and sends the user to sign in, preserving where they were when it is safe.
+- An idle timeout signs the user out after a period of inactivity, with a visible warning shortly before. The duration is set by backend or security policy and recorded in an ADR, never hard-coded per feature. Activity in any open tab counts, so an active tab keeps the session alive for the others.
+- Session state is synchronised across tabs with `BroadcastChannel`: logout, session expiry or idle timeout in one tab clears the TanStack Query cache and all client state in every tab and sends each tab to sign in. Messages carry only the event type, never tokens or personal data.
+- Sensitive actions require step-up authentication (a fresh re-authentication through Keycloak, for example with a second factor) immediately before they run. Examples are withdrawals, creating or revealing API keys, and changing security settings. The list of sensitive actions is kept in one place, the backend enforces step-up, and the frontend only triggers the flow. After step-up, the action is never replayed automatically; the user confirms it again.
 - Validate all redirect and callback URLs against an allowlist to prevent open redirects.
 
 ## Security
@@ -173,7 +193,7 @@ The code is organised by feature, every module talks to others only through an e
 - Use `next/image` for all images, with explicit sizes or `fill` with `sizes`, and mark the main above-the-fold image as high priority.
 - Load fonts with `next/font`.
 - Load third-party scripts with `next/script` and the right strategy; load analytics and chat widgets only after the page is interactive.
-- Use `memo` and `useCallback` only where profiling shows a measurable gain.
+- Whether to enable the React Compiler (supported by React 19 and Next.js 16) is decided once and recorded in an ADR. If it is enabled, do not add manual `memo`, `useMemo` or `useCallback` unless profiling shows the compiler is not enough. If it is not enabled, use them only where profiling shows a measurable gain.
 - Use `useTransition` or `useDeferredValue` for slow updates, debounce search inputs, and virtualise very long lists.
 
 ## Performance Monitoring
@@ -181,7 +201,18 @@ The code is organised by feature, every module talks to others only through an e
 - Track Core Web Vitals (LCP, CLS, INP) with `useReportWebVitals`.
 - Run Lighthouse in the CI pipeline three times per audited page and use the average score. Protected routes are audited using a script that signs in first.
 - Define minimum Lighthouse and Web Vitals thresholds and fail the pipeline when they are not met.
-- Error monitoring (for example Sentry) and analytics will be decided later. When added, they must load after the page is interactive, respect user consent, and never receive tokens or personal data.
+- Lighthouse only measures page load, not a trading screen that runs for hours. Long-running and live screens also have runtime budgets:
+  - INP is measured on heavy interactive screens, both in the field (`useReportWebVitals`) and in Playwright tests that perform real interactions, not only on page load.
+  - Live screens track a runtime metric such as update-to-paint latency (the time from a data update arriving to it being painted), with a defined threshold.
+  - Memory and leak checks cover sessions that stay open for a long time: a soak test keeps live screens open and checks that heap size, DOM node count, listeners, timers and subscriptions stay stable. Every subscription, timer and listener is cleaned up when its component unmounts.
+  - Runtime checks run in CI (soak tests at least before every release) and fail when thresholds are not met.
+
+## Observability
+
+- Error monitoring (for example Sentry; the tool is chosen by ADR) and correlation IDs are required before the first production release; they are not optional extras.
+- The HTTP interceptors generate a correlation ID for every request from day one. It is included in the typed application error and in error reports, so any error a user sees can be traced to backend logs.
+- Personal data, tokens and secrets are masked or removed before any event leaves the app (for example in the SDK's before-send hook), with server-side scrubbing as a second layer. Masking is covered by tests.
+- The error monitoring client loads without blocking rendering. Analytics will be decided later; when added, it must load after the page is interactive, respect user consent, and never receive tokens or personal data.
 
 ## Internationalisation and Right-to-Left
 
@@ -191,7 +222,10 @@ The code is organised by feature, every module talks to others only through an e
 - English is the source of truth and must contain every key. A missing key in another locale falls back to English for that key only.
 - Set `lang` and `dir` on the `<html>` element for the active locale; Arabic renders right-to-left.
 - Support right-to-left layouts with logical CSS properties (for example `ms-*`/`me-*`, `margin-inline-start` instead of `margin-left`). Never use left/right-specific spacing or positioning for layout.
-- Format dates, times, numbers and currency only through the shared helpers, which use `Intl` with the active locale.
+- Format dates, times, numbers and currency produced by the frontend only through the shared helpers, which use `Intl` with the active locale. Money values formatted by the backend are rendered as received (see Money and Numeric Values).
+- `Intl` with `ar` may display Arabic-Indic digits. The numbering system for each locale (for example `ar-u-nu-latn` for Latin digits in Arabic) is decided once in an ADR, applied only inside the shared formatters, and used by the backend as well. No component passes its own locale or numbering options to `Intl`.
+- Numbers, prices, quantities, percentages, signs and currency symbols shown in right-to-left text are wrapped in `<bdi>` or an element with `dir="ltr"`, through a design-system component, so they do not reorder.
+- Charts, order books, price ladders and other numeric grids keep a left-to-right layout in every locale; only the surrounding interface follows the active direction.
 - Machine identifiers (codes, keys, enum values) never depend on locale.
 - Test every supported locale and the right-to-left layout for each design-system component and main user flows.
 
@@ -248,7 +282,7 @@ The code is organised by feature, every module talks to others only through an e
 ## Testing
 
 - Vitest with React Testing Library is used for unit and component tests: helpers, validators, schemas, hooks, and design-system and feature components.
-- Playwright is used for end-to-end tests of the main user flows across pages, including authentication, permission-based access, every supported locale, right-to-left layout, and dark mode.
+- Playwright is used for end-to-end tests of the main user flows across pages, including authentication, permission-based access, every supported locale, right-to-left layout (including how numbers and prices render in Arabic), and dark mode.
 - Async Server Components cannot be unit tested; cover them with Playwright end-to-end tests.
 - Storybook is documentation only; components are tested with Vitest, not with Storybook tests.
 - Put unit and component tests next to the code they test (`*.test.ts` / `*.test.tsx`), and end-to-end tests in a dedicated `e2e/` folder.
@@ -256,6 +290,8 @@ The code is organised by feature, every module talks to others only through an e
 - Tests must be readable, isolated, deterministic and self-contained, with no shared mutable state between tests and no real backend calls in unit or component tests.
 - Every bug fix includes a test that would have caught it.
 - Include security-focused tests: route protection, permission gates, no tokens reaching the client, sanitisation of rendered HTML, and the URL holding only the page number.
+- Include correctness tests for money and mutations: mutations without an idempotency key are never retried, submit buttons block double submits, order outcomes are shown only after server confirmation, money values are never converted to numbers, and a locale switch refetches locale-dependent data.
+- Include session tests: idle timeout, step-up on sensitive actions, and logout or session expiry in one tab clearing every open tab.
 - Measure coverage with Vitest and enforce it in CI: at least 80% line coverage and 70% branch coverage across production code.
 - Exclude only generated code and trivial boilerplate from coverage, and document every exclusion.
 - Coverage thresholds are minimum safeguards, not goals; never lower them without a documented justification.
@@ -269,13 +305,13 @@ The code is organised by feature, every module talks to others only through an e
 
 ## CI Quality Gates
 
-Every pull request must pass, in CI: install with a frozen lockfile, type check, lint, format check, unit and component tests with coverage thresholds, Playwright end-to-end tests, the production build, the bundle-size budget, Lighthouse thresholds, the dependency vulnerability audit, and the SonarQube quality gate.
+Every pull request must pass, in CI: install with a frozen lockfile, type check, lint, format check, unit and component tests with coverage thresholds, Playwright end-to-end tests, the production build, the bundle-size budget, Lighthouse thresholds, runtime performance thresholds for live screens (with memory soak tests at least before every release), the dependency vulnerability audit, and the SonarQube quality gate.
 
 ## General Principles
 
 Create a constitution that enforces consistency, maintainability, readability, testability, security, performance, and long-term scalability for a production-grade Next.js frontend.
 
-The constitution must treat the feature-based architecture with explicit contracts, the enforced import rules, the pure-UI design system, and the server-first rendering model as non-negotiable constraints. Every future feature generated by GitHub Spec Kit should automatically follow these standards without exception.
+The constitution must treat the feature-based architecture with explicit contracts, the enforced import rules, the pure-UI design system, the server-first rendering model, money values kept as strings, and the safe-mutation rules (no automatic retries without an idempotency key, no double submits, no optimistic final state for orders) as non-negotiable constraints. Every future feature generated by GitHub Spec Kit should automatically follow these standards without exception.
 
 Write the constitution in Spec Kit's format: numbered core principles, each with clear MUST / SHOULD rules and a short rationale; then additional constraints, the development workflow and quality gates, and a governance section. The governance section should cover how the constitution is amended (through an ADR and team review), how it is versioned (semantic versioning with a ratification date and a last-amended date), and how compliance is checked in every spec, plan and pull request.
 
@@ -286,7 +322,11 @@ The project type and most engineering defaults are already defined above. Do not
 If clarification is useful, ask:
 
 1. Which server-side Keycloak/OpenID Connect library should be used (for example Auth.js)?
-2. What are the bundle-size budget and the minimum Lighthouse and Web Vitals thresholds?
+2. What are the bundle-size budget, the minimum Lighthouse and Web Vitals thresholds, and the runtime thresholds for live screens (INP, update-to-paint latency, allowed memory growth)?
 3. Which minimum browser versions should be supported?
+4. Should the React Compiler be enabled?
+5. Should Arabic show Latin digits (`ar-u-nu-latn`) or Arabic-Indic digits?
+6. What is the idle timeout, and which actions need step-up authentication beyond withdrawals, API keys and security settings?
+7. Which error monitoring tool should be used?
 
 If the user does not answer or declines, retain the stated defaults, mark these items as "to be decided by ADR", and proceed without blocking constitution generation. Incorporate explicit answers where applicable, but identify conflicts with the established security, performance and architecture principles instead of silently creating contradictory requirements.
