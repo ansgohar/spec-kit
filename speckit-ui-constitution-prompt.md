@@ -16,6 +16,7 @@ Pin exact versions in `package.json` and commit the lockfile. Re-check npm befor
 - React and React DOM 19.3.x, with `@types/react` and `@types/react-dom` on the latest 19.x
 - TypeScript 6.0.x (not 7.x: typescript-eslint, used by `eslint-config-next/typescript`, does not support TypeScript 7 yet)
 - Tailwind CSS 4.3.x with `@tailwindcss/postcss`
+- shadcn/ui through the `shadcn` CLI 4.x (4.24.1, the latest stable at the time of writing, or a newer 4.x patch), run with a pinned version (for example `pnpm dlx shadcn@4.24.1 add <component>`), never `@latest`. shadcn/ui is not a runtime dependency: the CLI copies component source into the design system, and only the libraries those components need (for example their headless primitives, `class-variance-authority`, `clsx` and `tailwind-merge`) are added to `package.json`, pinned like every other dependency
 - TanStack Query 5.x for client-side server state
 - Axios (latest stable, pinned) as the single HTTP client
 - React Hook Form 7.x (7.83 or newer; version 8 is still beta) with `@hookform/resolvers` 5.x
@@ -42,7 +43,7 @@ The code is organised by feature, every module talks to others only through an e
   - `app/` — routes and Next.js special files only (`page.tsx`, `layout.tsx`, `loading.tsx`, `error.tsx`, `not-found.tsx`, route handlers). Route files stay thin: they compose features and contain no business logic.
   - `features/<feature-name>/` — everything that belongs to one feature: containers, hooks, API calls and query definitions, Zod schemas, types, and feature-specific components.
   - `design-system/` — the shared design system: pure UI components, design tokens, and shared types (see Design System).
-  - `shared/` — cross-feature, non-UI code: the HTTP clients, i18n setup, configuration, shared hooks, and helpers (date, time, currency, number formatting).
+  - `shared/` — cross-feature, non-UI code: the HTTP clients, i18n setup, configuration, the storage module, shared hooks, and helpers (date, time, currency, number formatting).
 - Every feature has one public entry file that re-exports only its contract: the components, hooks and types other code is allowed to use. Nothing else in the feature may be imported from outside it.
 - This public entry is the only allowed barrel file. It re-exports the contract only, never a whole folder. Inside a feature, and everywhere else, import from the file directly.
 - Import rules (enforced by ESLint and failing the build when broken):
@@ -62,11 +63,21 @@ The code is organised by feature, every module talks to others only through an e
 
 - The design system contains pure UI components only: no data fetching, no API calls, no global state, no auth, no feature logic, and no business rules. All behaviour comes in through props and callbacks.
 - The design system may also export shared TypeScript types from its own `types` folder.
+- Design system first: every new UI component is built in the design system first, using dummy data, before any feature uses it. The order is always: build (or extend) the component in the design system, add or update its Storybook story, and only then import it into the feature. Features never build a UI component locally and move it into the design system later.
+- Before creating a new component, check whether it looks like or behaves like an existing design-system component. If it does, update that component (for example with a new prop or variant) instead of creating a new one, and keep its existing behaviour working for every current use. This applies to tables and all other shared components.
+- Every new design-system component gets a Storybook story, and every change to an existing component updates its story in the same change.
+- UI components are built with Tailwind CSS together with shadcn/ui: start from the matching shadcn/ui component when one exists, and style everything with Tailwind utility classes that use the design tokens. No other styling approach (CSS modules, CSS-in-JS, inline `style` objects, or another component library) is used without an ADR.
+- shadcn/ui is the starting point for design-system components. Its `components.json` points every alias (components, `ui`, `lib`, `hooks`, `utils`) into `src/design-system` through the `@ds` alias, so generated code never lands in `features/`, `app/` or `shared/`. Features never run the shadcn CLI or import from a shadcn registry directly; they use the design-system component.
+- Once generated, a shadcn component is our own code and follows every rule in this constitution: pure UI, a props interface, design tokens only, logical CSS properties for right-to-left, accessibility, a Storybook story, and tests. Generated code is reviewed and adapted before it is merged, not accepted as-is.
+- Only the shadcn components the app actually uses are added. Re-running the CLI to update a component is a reviewed change that keeps our adaptations and existing behaviour.
+- shadcn's theme variables live in the same Tailwind `@theme` CSS as every other token. Its dark-mode selectors use the `data-theme="dark"` attribute on `<html>`, not a `.dark` class (see UI and UX).
+- The icon library shadcn suggests is not adopted by default; icons follow the icon decision recorded by ADR (see UI and UX).
 - Design tokens (colours, spacing, typography, radii, shadows, breakpoints) are defined once, in CSS with Tailwind's `@theme`. That is the single source of truth; no token is hard-coded anywhere else, and no parallel JavaScript theme object duplicates it.
+- Theme changes switch only the colour tokens and theme variables. Spacing, font sizes and other typography, radii and breakpoints are the same in every theme.
+- Breakpoints follow the design. Until the design defines its own, Tailwind's default breakpoints are used; when they change, they are changed once in `@theme`.
 - Loading skeletons, empty states, error states, 404 and 500 pages, toasts/notifications, modals/dialogs, tables/lists, and the offline state UI are each built once in the design system and reused everywhere. Features must not create their own variants.
 - Skeletons must match the layout of the real content so the page does not jump.
-- Every design-system component is documented in Storybook with its props, variants and states, including dark mode and right-to-left.
-- Before creating a new component, reuse or extend an existing design-system component.
+- Every design-system component is documented in Storybook with its props, variants and states, including dark mode, right-to-left, and mobile and desktop widths.
 
 ## Server and Client Components
 
@@ -81,6 +92,7 @@ The code is organised by feature, every module talks to others only through an e
 - Make pages static where possible; render dynamically only when the data requires it.
 - Put shared UI such as headers, sidebars and providers in `layout.tsx` so it does not re-render on navigation.
 - Use `next/link` for all internal links.
+- When a new page is added, it is linked in the header and the footer wherever a similar link already exists. Navigation links follow the same permission gate and feature-flag rules as the page they point to.
 - Use intercepting routes for modals that need their own URL.
 - Keep the `proxy` (formerly middleware) small: only redirects, auth/session checks, locale detection, and security headers or CSP nonces.
 - Every route segment that can fail has an `error.tsx`, and the app has a `not-found.tsx`. Both use the design-system error pages.
@@ -148,6 +160,14 @@ The code is organised by feature, every module talks to others only through an e
 - Never use `useEffect` to derive values; calculate them during render.
 - Use stable `key` values in lists, never the array index.
 
+## Browser Storage
+
+- Browser storage (`localStorage` and `sessionStorage`) is read and written only through one shared storage module in `shared/`. No other code accesses `localStorage` or `sessionStorage` directly; a lint rule fails the build when it does.
+- The storage module keeps an allowlist of storage keys. A key that is not on the allowlist cannot be read or written.
+- Every allowed key has its own Zod schema. Values are validated before they are written, and parsed when they are read; an invalid or missing value is discarded and replaced by the key's default.
+- Only non-sensitive preferences (for example the chosen theme) may be stored. Tokens, personal data, confidential data and server data are never stored in the browser (see Caching and Authentication and Authorisation).
+- A storage key written by a library (for example the theme key used by `next-themes`) is also registered on the allowlist with its schema, so the allowlist always lists every key the app uses.
+
 ## Authentication and Authorisation
 
 - Authentication uses Keycloak through a server-side OpenID Connect flow (Authorization Code with PKCE).
@@ -168,7 +188,7 @@ The code is organised by feature, every module talks to others only through an e
 - Commit an `.env.example` listing every variable with a safe placeholder. Real `.env` files and secrets are never committed.
 - Secrets are obtained only after authentication, from the backend or from the hosting environment, never from code or the client bundle.
 - Set security headers in `next.config` (or in `proxy` where a per-request nonce is needed): Content Security Policy, `Strict-Transport-Security`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, and `frame-ancestors` (clickjacking protection).
-- The production CSP must not allow `unsafe-eval`, and must not allow `unsafe-inline` for scripts. Use nonces or hashes for required inline scripts. Third-party origins are allowlisted explicitly.
+- The production CSP must not allow `unsafe-eval`, and must not allow `unsafe-inline` for scripts. Use nonces or hashes for required inline scripts (including the `next-themes` script that sets the theme before paint). Third-party origins are allowlisted explicitly.
 - Never render untrusted HTML. When HTML must be rendered, sanitise it with DOMPurify first; `dangerouslySetInnerHTML` is allowed only with sanitised input.
 - Route handlers that change data and use cookie-based sessions must be protected against CSRF (for example `SameSite` cookies plus an Origin check or a CSRF token).
 - Allow only trusted image domains with `remotePatterns`.
@@ -220,7 +240,7 @@ The code is organised by feature, every module talks to others only through an e
 - The locale is always in the URL (for example `/en/...`, `/ar/...`).
 - Use i18next for every user-facing string, including validation messages, error messages, page titles and metadata. No hard-coded user-facing text.
 - English is the source of truth and must contain every key. A missing key in another locale falls back to English for that key only.
-- Set `lang` and `dir` on the `<html>` element for the active locale; Arabic renders right-to-left.
+- Set `lang` and `dir` as attributes on the `<html>` element for the active locale (never as CSS classes); Arabic renders right-to-left.
 - Support right-to-left layouts with logical CSS properties (for example `ms-*`/`me-*`, `margin-inline-start` instead of `margin-left`). Never use left/right-specific spacing or positioning for layout.
 - Format dates, times, numbers and currency produced by the frontend only through the shared helpers, which use `Intl` with the active locale. Money values formatted by the backend are rendered as received (see Money and Numeric Values).
 - `Intl` with `ar` may display Arabic-Indic digits. The numbering system for each locale (for example `ar-u-nu-latn` for Latin digits in Arabic) is decided once in an ADR, applied only inside the shared formatters, and used by the backend as well. No component passes its own locale or numbering options to `Intl`.
@@ -231,9 +251,11 @@ The code is organised by feature, every module talks to others only through an e
 
 ## UI and UX
 
-- Dark mode is supported everywhere and loads without a flash of the wrong theme, using `next-themes`. Every token defines a value for light and dark modes.
+- Theme, language and text direction are set as attributes on the `<html>` element (`data-theme`, `lang`, `dir`), never as CSS classes. `next-themes` is configured with `attribute="data-theme"`, and Tailwind's `dark` variant is bound to that attribute (for example `@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));`), so styles depend on the attribute rather than on a class.
+- Only two themes exist: light and dark. There is no "system" option in the interface. On a user's first visit, the operating-system preference (`prefers-color-scheme`) sets the starting theme; after that the user switches between light and dark, and their choice is remembered through the storage module and used from then on.
+- Dark mode is supported everywhere and loads without a flash of the wrong theme. Every colour token defines a value for light and dark; non-colour tokens do not change between themes (see Design System).
 - The app works on all modern browsers, supporting the minimum standard versions agreed by the team and recorded in a `browserslist` configuration.
-- Responsive layouts follow the design and the design-system breakpoints, mobile-first.
+- Every page and every component works on both mobile and desktop. Layouts are mobile-first and follow the breakpoints set in the design; until the design updates them, Tailwind's default breakpoints are used.
 - Detect offline and slow-network conditions in JavaScript and show the design-system offline state; requests have timeouts and a clear retry path.
 - Feature availability (feature flags) comes from a backend API response. Features check availability through one shared hook; flags are never hard-coded.
 - Animations respect `prefers-reduced-motion`.
@@ -250,11 +272,14 @@ The code is organised by feature, every module talks to others only through an e
 
 ## SEO
 
-- Use the built-in Metadata API: the static `metadata` export for fixed pages and `generateMetadata` for dynamic ones. Do not use `next-seo`.
-- Provide `sitemap.ts` and `robots.ts` in the `app` folder, Open Graph images for shareable pages, and JSON-LD structured data where it applies.
+- Use the built-in Metadata API. Do not use `next-seo`.
+- Every page sets a title and a description, both localised through translation keys. Fixed pages use the static `metadata` export; data-driven pages use `generateMetadata`.
+- Provide `sitemap.ts` in the `app` folder and keep it up to date: adding, renaming or removing a public page updates the sitemap in the same change. Only public, indexable pages are listed.
+- Add `robots.ts` only when paths need to be blocked from crawlers.
+- Protected and personal pages are never indexed: they set `robots: { index: false }` through the Metadata API and are left out of the sitemap. Blocking a path in `robots.ts` alone does not stop it from being indexed.
+- Provide Open Graph images for shareable pages and JSON-LD structured data where it applies.
 - Metadata is localised, and alternate-language links are provided for every locale.
 - One `h1` per page, with correct heading order.
-- Protected and personal pages are never indexed.
 
 ## Clean Code Standards
 
@@ -280,19 +305,27 @@ The code is organised by feature, every module talks to others only through an e
 - Husky runs lint, type checking and unit tests before pushing to the repository.
 - SonarQube runs only in the CI/CD pipeline, and its quality gate must pass before merging.
 
+## Commit Messages
+
+- Every commit message has a subject line.
+- A description (body) is optional. When one is added, it is separated from the subject by one blank line.
+- A Husky `commit-msg` hook checks this format and rejects commits that do not follow it.
+
 ## Testing
 
 - Vitest with React Testing Library is used for unit and component tests: helpers, validators, schemas, hooks, and design-system and feature components.
-- Playwright is used for end-to-end tests of the main user flows across pages, including authentication, permission-based access, every supported locale, right-to-left layout (including how numbers and prices render in Arabic), and dark mode.
+- Playwright is used for end-to-end tests of the main user flows across pages, including authentication, permission-based access, every supported locale, right-to-left layout (including how numbers and prices render in Arabic), dark and light mode, and both a mobile and a desktop viewport.
 - Async Server Components cannot be unit tested; cover them with Playwright end-to-end tests.
 - Storybook is documentation only; components are tested with Vitest, not with Storybook tests.
 - Put unit and component tests next to the code they test (`*.test.ts` / `*.test.tsx`), and end-to-end tests in a dedicated `e2e/` folder.
 - Test what the user sees and does, not implementation details.
 - Tests must be readable, isolated, deterministic and self-contained, with no shared mutable state between tests and no real backend calls in unit or component tests.
 - Every bug fix includes a test that would have caught it.
-- Include security-focused tests: route protection, permission gates, no tokens reaching the client, sanitisation of rendered HTML, and the URL holding only the page number.
+- When an existing design-system component is extended, its existing tests keep passing unchanged, proving that current behaviour is kept.
+- Include security-focused tests: route protection, permission gates, no tokens reaching the client, sanitisation of rendered HTML, the URL holding only the page number, and the storage module rejecting keys that are not on the allowlist and values that fail their schema.
 - Include correctness tests for money and mutations: mutations without an idempotency key are never retried, submit buttons block double submits, order outcomes are shown only after server confirmation, money values are never converted to numbers, and a locale switch refetches locale-dependent data.
 - Include session tests: idle timeout, step-up on sensitive actions, and logout or session expiry in one tab clearing every open tab.
+- Include theme tests: the first visit follows the system preference, the user's choice between light and dark is remembered, and the theme is set as the `data-theme` attribute on `<html>` with no flash of the wrong theme.
 - Measure coverage with Vitest and enforce it in CI: at least 80% line coverage and 70% branch coverage across production code.
 - Exclude only generated code and trivial boilerplate from coverage, and document every exclusion.
 - Coverage thresholds are minimum safeguards, not goals; never lower them without a documented justification.
@@ -308,15 +341,17 @@ The code is organised by feature, every module talks to others only through an e
 
 Every pull request must pass, in CI: install with a frozen lockfile, type check, lint, format check, unit and component tests with coverage thresholds, Playwright end-to-end tests, the production build, the bundle-size budget, Lighthouse thresholds, runtime performance thresholds for live screens (with memory soak tests at least before every release), the dependency vulnerability audit, and the SonarQube quality gate.
 
+Pull request review also checks that: new UI components were built in the design system first and have Storybook stories (or updated stories for changed components); new pages are linked in the header and footer where similar links exist, set a title and description, and are added to the sitemap when public; and pages work on mobile and desktop.
+
 ## General Principles
 
 "Simplicity over complexity" is mandatory for all code: the simplest solution that meets the requirement and these standards MUST be chosen, and every added piece of complexity MUST be justified. Make it its own numbered core principle in the constitution.
 
 Create a constitution that enforces simplicity, consistency, maintainability, readability, testability, security, performance, and long-term scalability for a production-grade Next.js frontend.
 
-The constitution must treat the feature-based architecture with explicit contracts, the enforced import rules, the pure-UI design system, the server-first rendering model, money values kept as strings, and the safe-mutation rules (no automatic retries without an idempotency key, no double submits, no optimistic final state for orders), and simplicity over complexity as non-negotiable constraints. Every future feature generated by GitHub Spec Kit should automatically follow these standards without exception.
+The constitution must treat the feature-based architecture with explicit contracts, the enforced import rules, the pure-UI design system built design-system-first, the server-first rendering model, money values kept as strings, and the safe-mutation rules (no automatic retries without an idempotency key, no double submits, no optimistic final state for orders), and simplicity over complexity as non-negotiable constraints. Every future feature generated by GitHub Spec Kit should automatically follow these standards without exception.
 
-Write the constitution in Spec Kit's format: numbered core principles, each with clear MUST / SHOULD rules and a short rationale; then additional constraints, the development workflow and quality gates, and a governance section. The governance section should cover how the constitution is amended (through an ADR and team review), how it is versioned (semantic versioning with a ratification date and a last-amended date), and how compliance is checked in every spec, plan and pull request.
+Write the constitution in Spec Kit's format: numbered core principles, each with clear MUST / SHOULD rules and a short rationale; then additional constraints, the development workflow and quality gates, and a governance section. The development workflow must include the design-system-first order for UI work and the commit message format. The governance section should cover how the constitution is amended (through an ADR and team review), how it is versioned (semantic versioning with a ratification date and a last-amended date), and how compliance is checked in every spec, plan and pull request.
 
 ## Optional Project Discovery
 
