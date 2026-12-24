@@ -63,7 +63,9 @@ The code is organised by feature, every module talks to others only through an e
 
 - The design system contains pure UI components only: no data fetching, no API calls, no global state, no auth, no feature logic, and no business rules. All behaviour comes in through props and callbacks.
 - The design system may also export shared TypeScript types from its own `types` folder.
-- Design system first: every new UI component is built in the design system first, using dummy data, before any feature uses it. The order is always: build (or extend) the component in the design system, add or update its Storybook story, and only then import it into the feature. Features never build a UI component locally and move it into the design system later.
+- No UI is created in advance. Every UI component, page layout and visual state (including loading skeletons, empty states, error states, 404 and 500 pages, toasts/notifications, modals/dialogs, tables/lists, and the offline state UI) is built only when a screen design for it is provided or it is explicitly requested in a prompt. Its look comes from that design or request, never from guesses, and no extra components, variants or states are added beyond what was asked for.
+- Placeholders until a design exists: when another rule in this constitution needs a piece of UI that has not been designed or requested yet (for example error and not-found pages, loading states, the offline state, the idle-timeout warning, or the pending state of a submit control), the behaviour is still implemented, but its UI is not designed. Use Next.js's built-in default where one exists; otherwise render a minimal placeholder: native semantic HTML with translated plain text, no invented layout, colours, icons or variants, and still accessible. Every placeholder is marked with one agreed comment tag (for example `// PLACEHOLDER: awaiting design`) so all of them can be found, and it is replaced by the design-system component once its design arrives. Placeholders are not added to the design system or to Storybook.
+- Design system first: when a design or request for a new UI component arrives, the component is built in the design system first, using dummy data, before any feature uses it. The order is always: build (or extend) the component in the design system, add or update its Storybook story, and only then import it into the feature. Features never build a UI component locally and move it into the design system later.
 - Before creating a new component, check whether it looks like or behaves like an existing design-system component. If it does, update that component (for example with a new prop or variant) instead of creating a new one, and keep its existing behaviour working for every current use. This applies to tables and all other shared components.
 - Every new design-system component gets a Storybook story, and every change to an existing component updates its story in the same change.
 - UI components are built with Tailwind CSS together with shadcn/ui: start from the matching shadcn/ui component when one exists, and style everything with Tailwind utility classes that use the design tokens. No other styling approach (CSS modules, CSS-in-JS, inline `style` objects, or another component library) is used without an ADR.
@@ -75,8 +77,8 @@ The code is organised by feature, every module talks to others only through an e
 - Design tokens (colours, spacing, typography, radii, shadows, breakpoints) are defined once, in CSS with Tailwind's `@theme`. That is the single source of truth; no token is hard-coded anywhere else, and no parallel JavaScript theme object duplicates it.
 - Theme changes switch only the colour tokens and theme variables. Spacing, font sizes and other typography, radii and breakpoints are the same in every theme.
 - Breakpoints follow the design. Until the design defines its own, Tailwind's default breakpoints are used; when they change, they are changed once in `@theme`.
-- Loading skeletons, empty states, error states, 404 and 500 pages, toasts/notifications, modals/dialogs, tables/lists, and the offline state UI are each built once in the design system and reused everywhere. Features must not create their own variants.
-- Skeletons must match the layout of the real content so the page does not jump.
+- Once built, loading skeletons, empty states, error states, 404 and 500 pages, toasts/notifications, modals/dialogs, tables/lists, and the offline state UI each exist once in the design system and are reused everywhere. Features must not create their own variants.
+- When skeletons are designed and built, they must match the layout of the real content so the page does not jump.
 - Every design-system component is documented in Storybook with its props, variants and states, including dark mode, right-to-left, and mobile and desktop widths.
 
 ## Server and Client Components
@@ -95,7 +97,7 @@ The code is organised by feature, every module talks to others only through an e
 - When a new page is added, it is linked in the header and the footer wherever a similar link already exists. Navigation links follow the same permission gate and feature-flag rules as the page they point to.
 - Use intercepting routes for modals that need their own URL.
 - Keep the `proxy` (formerly middleware) small: only redirects, auth/session checks, locale detection, and security headers or CSP nonces.
-- Every route segment that can fail has an `error.tsx`, and the app has a `not-found.tsx`. Both use the design-system error pages.
+- Every route segment that can fail has an `error.tsx` (so errors are caught, reported to error monitoring and can be retried), and the app has a `not-found.tsx`. Both render the design-system error pages once those are designed, and a placeholder until then (see Design System).
 
 ## Data and Network Layer
 
@@ -112,13 +114,13 @@ The code is organised by feature, every module talks to others only through an e
 - Every route handler checks authentication and authorisation itself; the check in `proxy` is not enough on its own.
 - Define TanStack Query keys and query functions per feature, in the feature's API folder, through a single key factory per feature. Components never build query keys inline. Every key for locale-dependent data includes the active locale.
 - Run independent server requests in parallel with `Promise.all`.
-- Use `Suspense` and `loading.tsx` so the page streams content while slower parts load.
-- Timeouts and error display follow one shared policy; error, empty and loading states always use design-system components.
+- Use `Suspense` so the page streams content while slower parts load. Loading UI (`loading.tsx` and `Suspense` fallbacks) uses the design-system skeletons once they are designed; until then, fallbacks render nothing or a placeholder, never an invented skeleton.
+- Timeouts and error display follow one shared policy; error, empty and loading states always use design-system components, or a placeholder until those are designed (see Design System).
 - Retries follow one shared policy that treats reads and writes differently, because an automatic retry of a `POST` can place an order twice:
   - Only idempotent requests (`GET`) are retried automatically.
   - Mutations (`POST`, `PUT`, `PATCH`, `DELETE`) are never retried automatically unless they carry an idempotency key that the backend uses to deduplicate them (for orders, a client-generated `clientOrderId`). The key is created once per user intent and reused for every retry of that intent.
   - TanStack Query mutations default to `retry: 0`, and the HTTP interceptors never replay a mutation that has no idempotency key, including after a `401` session refresh.
-- Every submit button prevents double submits and shows a clear pending state while the request is in flight. This behaviour is built into the shared form utility and the design-system button, not re-implemented per feature.
+- Every submit button prevents double submits and shows a clear pending state while the request is in flight. Double-submit prevention and the pending flag live in the shared form utility (logic only, no UI), not re-implemented per feature. The design-system button shows the pending state once it is designed; until then, the submit control is a native `<button>` that is disabled while pending.
 - There is no optimistic final state for orders or any other action that moves money. The UI may show a pending state, but it shows the final outcome (for example placed, filled, rejected, completed) only after the server's response or a server event confirms it.
 - Real-time data and file uploads will be decided later. When introduced, they must follow these same rules.
 
@@ -176,7 +178,7 @@ The code is organised by feature, every module talks to others only through an e
 - Authorisation is permission-based. A single permission gate component and hook decide what pages, actions and buttons a user sees. Permissions are never checked with ad-hoc role comparisons inside features.
 - Hiding a button is a user-experience choice, not a security control; the backend enforces every permission.
 - Session expiry is defined by the backend. The frontend refreshes the session when it can; when it cannot, it clears all client state and sends the user to sign in, preserving where they were when it is safe.
-- An idle timeout signs the user out after a period of inactivity, with a visible warning shortly before. The duration is set by backend or security policy and recorded in an ADR, never hard-coded per feature. Activity in any open tab counts, so an active tab keeps the session alive for the others.
+- An idle timeout signs the user out after a period of inactivity, with a visible warning shortly before (a placeholder until the warning is designed; see Design System). The duration is set by backend or security policy and recorded in an ADR, never hard-coded per feature. Activity in any open tab counts, so an active tab keeps the session alive for the others.
 - Session state is synchronised across tabs with `BroadcastChannel`: logout, session expiry or idle timeout in one tab clears the TanStack Query cache and all client state in every tab and sends each tab to sign in. Messages carry only the event type, never tokens or personal data.
 - Sensitive actions require step-up authentication (a fresh re-authentication through Keycloak, for example with a second factor) immediately before they run. Examples are withdrawals, creating or revealing API keys, and changing security settings. The list of sensitive actions is kept in one place, the backend enforces step-up, and the frontend only triggers the flow. After step-up, the action is never replayed automatically; the user confirms it again.
 - Validate all redirect and callback URLs against an allowlist to prevent open redirects.
@@ -244,7 +246,7 @@ The code is organised by feature, every module talks to others only through an e
 - Support right-to-left layouts with logical CSS properties (for example `ms-*`/`me-*`, `margin-inline-start` instead of `margin-left`). Never use left/right-specific spacing or positioning for layout.
 - Format dates, times, numbers and currency produced by the frontend only through the shared helpers, which use `Intl` with the active locale. Money values formatted by the backend are rendered as received (see Money and Numeric Values).
 - `Intl` with `ar` may display Arabic-Indic digits. The numbering system for each locale (for example `ar-u-nu-latn` for Latin digits in Arabic) is decided once in an ADR, applied only inside the shared formatters, and used by the backend as well. No component passes its own locale or numbering options to `Intl`.
-- Numbers, prices, quantities, percentages, signs and currency symbols shown in right-to-left text are wrapped in `<bdi>` or an element with `dir="ltr"`, through a design-system component, so they do not reorder.
+- Numbers, prices, quantities, percentages, signs and currency symbols shown in right-to-left text are wrapped in `<bdi>` or an element with `dir="ltr"`, through a design-system component, so they do not reorder. That component has no visual design of its own and is created when the first screen that shows such values is built.
 - Charts, order books, price ladders and other numeric grids keep a left-to-right layout in every locale; only the surrounding interface follows the active direction.
 - Machine identifiers (codes, keys, enum values) never depend on locale.
 - Test every supported locale and the right-to-left layout for each design-system component and main user flows.
@@ -256,7 +258,7 @@ The code is organised by feature, every module talks to others only through an e
 - Dark mode is supported everywhere and loads without a flash of the wrong theme. Every colour token defines a value for light and dark; non-colour tokens do not change between themes (see Design System).
 - The app works on all modern browsers, supporting the minimum standard versions agreed by the team and recorded in a `browserslist` configuration.
 - Every page and every component works on both mobile and desktop. Layouts are mobile-first and follow the breakpoints set in the design; until the design updates them, Tailwind's default breakpoints are used.
-- Detect offline and slow-network conditions in JavaScript and show the design-system offline state; requests have timeouts and a clear retry path.
+- Detect offline and slow-network conditions in JavaScript and show the design-system offline state (a placeholder until it is designed); requests have timeouts and a clear retry path.
 - Feature availability (feature flags) comes from a backend API response. Features check availability through one shared hook; flags are never hard-coded.
 - Animations respect `prefers-reduced-motion`.
 - Icons: the icon approach (SVG components are under consideration) will be decided later. Whatever is chosen must be accessible and tree-shakeable.
@@ -277,7 +279,7 @@ The code is organised by feature, every module talks to others only through an e
 - Provide `sitemap.ts` in the `app` folder and keep it up to date: adding, renaming or removing a public page updates the sitemap in the same change. Only public, indexable pages are listed.
 - Add `robots.ts` only when paths need to be blocked from crawlers.
 - Protected and personal pages are never indexed: they set `robots: { index: false }` through the Metadata API and are left out of the sitemap. Blocking a path in `robots.ts` alone does not stop it from being indexed.
-- Provide Open Graph images for shareable pages and JSON-LD structured data where it applies.
+- Provide Open Graph images for shareable pages once their design is provided or requested, and JSON-LD structured data where it applies.
 - Metadata is localised, and alternate-language links are provided for every locale.
 - One `h1` per page, with correct heading order.
 
@@ -318,7 +320,7 @@ The code is organised by feature, every module talks to others only through an e
 - Async Server Components cannot be unit tested; cover them with Playwright end-to-end tests.
 - Storybook is documentation only; components are tested with Vitest, not with Storybook tests.
 - Put unit and component tests next to the code they test (`*.test.ts` / `*.test.tsx`), and end-to-end tests in a dedicated `e2e/` folder.
-- Test what the user sees and does, not implementation details.
+- Test what the user sees and does, not implementation details. Tests of behaviour behind a placeholder use roles and translated text, not markup or styling, so they keep passing when the placeholder is replaced by the designed component.
 - Tests must be readable, isolated, deterministic and self-contained, with no shared mutable state between tests and no real backend calls in unit or component tests.
 - Every bug fix includes a test that would have caught it.
 - When an existing design-system component is extended, its existing tests keep passing unchanged, proving that current behaviour is kept.
@@ -341,7 +343,7 @@ The code is organised by feature, every module talks to others only through an e
 
 Every pull request must pass, in CI: install with a frozen lockfile, type check, lint, format check, unit and component tests with coverage thresholds, Playwright end-to-end tests, the production build, the bundle-size budget, Lighthouse thresholds, runtime performance thresholds for live screens (with memory soak tests at least before every release), the dependency vulnerability audit, and the SonarQube quality gate.
 
-Pull request review also checks that: new UI components were built in the design system first and have Storybook stories (or updated stories for changed components); new pages are linked in the header and footer where similar links exist, set a title and description, and are added to the sitemap when public; and pages work on mobile and desktop.
+Pull request review also checks that: no UI was built without a screen design or an explicit request, and every placeholder carries the agreed tag; new UI components were built in the design system first and have Storybook stories (or updated stories for changed components); new pages are linked in the header and footer where similar links exist, set a title and description, and are added to the sitemap when public; and pages work on mobile and desktop.
 
 ## General Principles
 
@@ -349,9 +351,9 @@ Pull request review also checks that: new UI components were built in the design
 
 Create a constitution that enforces simplicity, consistency, maintainability, readability, testability, security, performance, and long-term scalability for a production-grade Next.js frontend.
 
-The constitution must treat the feature-based architecture with explicit contracts, the enforced import rules, the pure-UI design system built design-system-first, the server-first rendering model, money values kept as strings, and the safe-mutation rules (no automatic retries without an idempotency key, no double submits, no optimistic final state for orders), and simplicity over complexity as non-negotiable constraints. Every future feature generated by GitHub Spec Kit should automatically follow these standards without exception.
+The constitution must treat the feature-based architecture with explicit contracts, the enforced import rules, the pure-UI design system built design-system-first, no UI built before a screen design or explicit request, the server-first rendering model, money values kept as strings, and the safe-mutation rules (no automatic retries without an idempotency key, no double submits, no optimistic final state for orders), and simplicity over complexity as non-negotiable constraints. Every future feature generated by GitHub Spec Kit should automatically follow these standards without exception.
 
-Write the constitution in Spec Kit's format: numbered core principles, each with clear MUST / SHOULD rules and a short rationale; then additional constraints, the development workflow and quality gates, and a governance section. The development workflow must include the design-system-first order for UI work and the commit message format. The governance section should cover how the constitution is amended (through an ADR and team review), how it is versioned (semantic versioning with a ratification date and a last-amended date), and how compliance is checked in every spec, plan and pull request.
+Write the constitution in Spec Kit's format: numbered core principles, each with clear MUST / SHOULD rules and a short rationale; then additional constraints, the development workflow and quality gates, and a governance section. The development workflow must include the rule that UI is built only from a screen design or explicit request (with placeholders until then), the design-system-first order for UI work, and the commit message format. The governance section should cover how the constitution is amended (through an ADR and team review), how it is versioned (semantic versioning with a ratification date and a last-amended date), and how compliance is checked in every spec, plan and pull request.
 
 ## Optional Project Discovery
 
