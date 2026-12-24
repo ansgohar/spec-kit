@@ -31,7 +31,7 @@ Pin exact versions in `package.json` and commit the lockfile. Re-check npm befor
 - Husky for Git hooks
 - Vitest 5.1.x with React Testing Library 16.3.x and `@testing-library/dom` for unit and component tests
 - Playwright 1.66.x for end-to-end tests
-- Storybook 11.x with `@storybook/nextjs-vite`, used for design-system documentation only (no Storybook story tests)
+- Storybook 11.x with `@storybook/nextjs-vite`, used for design-system documentation only (no Storybook story tests), plus the official docs addon `@storybook/addon-docs` pinned to the same version as `storybook`
 - SonarQube in the CI/CD pipeline
 - Lighthouse CI in the pipeline
 
@@ -65,7 +65,7 @@ The code is organised by feature, every module talks to others only through an e
 - The design system may also export shared TypeScript types from its own `types` folder.
 - No UI is created in advance. Every UI component, page layout and visual state (including loading skeletons, empty states, error states, 404 and 500 pages, toasts/notifications, modals/dialogs, tables/lists, and the offline state UI) is built only when a screen design for it is provided or it is explicitly requested in a prompt. Its look comes from that design or request, never from guesses, and no extra components, variants or states are added beyond what was asked for.
 - Placeholders until a design exists: when another rule in this constitution needs a piece of UI that has not been designed or requested yet (for example error and not-found pages, loading states, the offline state, the idle-timeout warning, or the pending state of a submit control), the behaviour is still implemented, but its UI is not designed. Use Next.js's built-in default where one exists; otherwise render a minimal placeholder: native semantic HTML with translated plain text, no invented layout, colours, icons or variants, and still accessible. Every placeholder is marked with one agreed comment tag (for example `// PLACEHOLDER: awaiting design`) so all of them can be found, and it is replaced by the design-system component once its design arrives. Placeholders are not added to the design system or to Storybook.
-- Design system first: when a design or request for a new UI component arrives, the component is built in the design system first, using dummy data, before any feature uses it. The order is always: build (or extend) the component in the design system, add or update its Storybook story, and only then import it into the feature. Features never build a UI component locally and move it into the design system later.
+- Design system first: when a design or request for a new UI component arrives, the component is built in the design system first, using dummy data, before any feature uses it. The order is always: build (or extend) the component in the design system, write its JSDoc, add or update its Storybook story (with `component` set to the real component and its default `args`), confirm its Docs page (import line, usage code, props table, examples), and only then import it into the feature. Features never build a UI component locally and move it into the design system later.
 - Before creating a new component, check whether it looks like or behaves like an existing design-system component. If it does, update that component (for example with a new prop or variant) instead of creating a new one, and keep its existing behaviour working for every current use. This applies to tables and all other shared components. If it is not similar to any existing component, do not create it yet: ask first, name the existing components that were considered and why none fits, and wait for explicit approval before creating the new component. This includes adding a new shadcn/ui component.
 - Every new design-system component gets a Storybook story, and every change to an existing component updates its story in the same change.
 - UI components are built with Tailwind CSS together with shadcn/ui: start from the matching shadcn/ui component when one exists, and style everything with Tailwind utility classes that use the design tokens. No other styling approach (CSS modules, CSS-in-JS, inline `style` objects, or another component library) is used without an ADR.
@@ -80,6 +80,26 @@ The code is organised by feature, every module talks to others only through an e
 - Once built, loading skeletons, empty states, error states, 404 and 500 pages, toasts/notifications, modals/dialogs, tables/lists, and the offline state UI each exist once in the design system and are reused everywhere. Features must not create their own variants.
 - When skeletons are designed and built, they must match the layout of the real content so the page does not jump.
 - Every design-system component is documented in Storybook with its props, variants and states, including dark mode, right-to-left, and mobile and desktop widths.
+
+### Storybook Documentation
+
+- Every design-system component gets a "Docs" page automatically: the `autodocs` tag is set once, project-wide, never per story.
+- All Docs pages use one shared page template, defined once in `.storybook/`. Individual stories never build their own docs layout. The template shows, in this order:
+  1. the component name and its description;
+  2. a live preview of the main story;
+  3. **Usage**: first a code block with the exact import line (for example `import { Button } from "@ds/components/button/button";`), then a code block with only the JSX needed to use the component, without the story's own imports and without any `const Story = () => (...)` wrapper;
+  4. **Props**: a table of every prop with its type, default value and description, with a control to try each value live;
+  5. **Examples**: every other story (variants, states, light, dark, right-to-left), each with its own code.
+- Usage code blocks are dark, show line numbers and have a copy button. The usage code follows the props table: changing a prop updates the code at once.
+- The import line is worked out automatically from the story file's location and the component name, so a new component needs no extra setup. A story whose import does not follow that pattern (for example a set of icons with many named exports) states its own import line and example code through one documented story parameter. A page with no single component to document (for example an icon gallery) may hide the props table through the same parameter.
+- The Storybook toolbar switches theme and text direction the same way the app does: the theme as the `data-theme` attribute and the direction as the `dir` attribute (see UI and UX), so stories render exactly as the app does.
+- Rules for writing stories:
+  - A story file's `component` is always the real design-system component, never a wrapper written inside the story. The props table, import line and usage code are generated from it, so a wrapper would document the wrong thing.
+  - Default values for the main story are given as `args`, so they appear in the props table and in the usage code.
+  - A controlled component (one that takes `value` and `onValueChange`, or similar) stays interactive in Storybook by updating the story's args when the user interacts. That logic lives in a story decorator, so the code shown in the docs contains only the component.
+  - A prop whose example value is a React element (an icon, a button) has its props-table control turned off. The row and its description stay, but the element is never shown as raw data.
+  - Every exported component and every prop in its props interface has a JSDoc comment. Storybook shows them as the component description and the prop descriptions, so the comment is written for someone using the component. Text that looks like HTML (for example `<button>`) is written in backticks so it displays.
+  - Showcase stories (all variants side by side, light, dark, right-to-left) use a custom render. They appear under Examples and never replace the main story.
 
 ## Server and Client Components
 
@@ -319,6 +339,7 @@ The code is organised by feature, every module talks to others only through an e
 - Playwright is used for end-to-end tests of the main user flows across pages, including authentication, permission-based access, every supported locale, right-to-left layout (including how numbers and prices render in Arabic), dark and light mode, and both a mobile and a desktop viewport.
 - Async Server Components cannot be unit tested; cover them with Playwright end-to-end tests.
 - Storybook is documentation only; components are tested with Vitest, not with Storybook tests.
+- When a design-system component or its story changes, its Docs page is checked in the same change: it shows the correct import line, JSX-only usage code that follows the props table, and a props table with every prop described.
 - Put unit and component tests next to the code they test (`*.test.ts` / `*.test.tsx`), and end-to-end tests in a dedicated `e2e/` folder.
 - Test what the user sees and does, not implementation details. Tests of behaviour behind a placeholder use roles and translated text, not markup or styling, so they keep passing when the placeholder is replaced by the designed component.
 - Tests must be readable, isolated, deterministic and self-contained, with no shared mutable state between tests and no real backend calls in unit or component tests.
@@ -341,9 +362,9 @@ The code is organised by feature, every module talks to others only through an e
 
 ## CI Quality Gates
 
-Every pull request must pass, in CI: install with a frozen lockfile, type check, lint, format check, unit and component tests with coverage thresholds, Playwright end-to-end tests, the production build, the bundle-size budget, Lighthouse thresholds, runtime performance thresholds for live screens (with memory soak tests at least before every release), the dependency vulnerability audit, and the SonarQube quality gate.
+Every pull request must pass, in CI: install with a frozen lockfile, type check, lint, format check, unit and component tests with coverage thresholds, Playwright end-to-end tests, the production build, the Storybook static build (`build-storybook`, which checks that every story and Docs page builds, not component behaviour), the bundle-size budget, Lighthouse thresholds, runtime performance thresholds for live screens (with memory soak tests at least before every release), the dependency vulnerability audit, and the SonarQube quality gate.
 
-Pull request review also checks that: no UI was built without a screen design or an explicit request, and every placeholder carries the agreed tag; every new component that is not an extension of an existing one was approved before it was created; new UI components were built in the design system first and have Storybook stories (or updated stories for changed components); new pages are linked in the header and footer where similar links exist, set a title and description, and are added to the sitemap when public; and pages work on mobile and desktop.
+Pull request review also checks that: no UI was built without a screen design or an explicit request, and every placeholder carries the agreed tag; every new component that is not an extension of an existing one was approved before it was created; new UI components were built in the design system first and have Storybook stories (or updated stories for changed components) that document the real component, with JSDoc on the component and its props and a correct Docs page; new pages are linked in the header and footer where similar links exist, set a title and description, and are added to the sitemap when public; and pages work on mobile and desktop.
 
 ## General Principles
 
@@ -353,7 +374,7 @@ Create a constitution that enforces simplicity, consistency, maintainability, re
 
 The constitution must treat the feature-based architecture with explicit contracts, the enforced import rules, the pure-UI design system built design-system-first, no UI built before a screen design or explicit request, the server-first rendering model, money values kept as strings, and the safe-mutation rules (no automatic retries without an idempotency key, no double submits, no optimistic final state for orders), and simplicity over complexity as non-negotiable constraints. Every future feature generated by GitHub Spec Kit should automatically follow these standards without exception.
 
-Write the constitution in Spec Kit's format: numbered core principles, each with clear MUST / SHOULD rules and a short rationale; then additional constraints, the development workflow and quality gates, and a governance section. The development workflow must include the rule that UI is built only from a screen design or explicit request (with placeholders until then), the design-system-first order for UI work, and the commit message format. The governance section should cover how the constitution is amended (through an ADR and team review), how it is versioned (semantic versioning with a ratification date and a last-amended date), and how compliance is checked in every spec, plan and pull request.
+Write the constitution in Spec Kit's format: numbered core principles, each with clear MUST / SHOULD rules and a short rationale; then additional constraints, the development workflow and quality gates, and a governance section. The development workflow must include the rule that UI is built only from a screen design or explicit request (with placeholders until then), the design-system-first order for UI work (including its Storybook story and Docs page), and the commit message format. The governance section should cover how the constitution is amended (through an ADR and team review), how it is versioned (semantic versioning with a ratification date and a last-amended date), and how compliance is checked in every spec, plan and pull request.
 
 ## Optional Project Discovery
 
